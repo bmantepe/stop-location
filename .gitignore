@@ -7,6 +7,8 @@ test.ipynb
 diari.md
 graph_structure.md
 fluxes/
+Data/busos-interurbans-GTFS/
+results/
 lib/
 .env
 .Rdata

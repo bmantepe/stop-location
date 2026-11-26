@@ -112,7 +112,7 @@ from timefold.solver.score import (  # noqa: E402
     constraint_provider,
 )
 
-from bndp_common import GATE_ID, ROOT, Instance, Params, evaluate_route, load_instance  # noqa: E402
+from bndp_common import ROOT, append_summary, Instance, Params, add_line_args, evaluate_route, load_instance, params_from_args  # noqa: E402
 
 MISSING_ARC_T = 30.0    # min, only used to keep the soft score defined on infeasible routes
 MISSING_ARC_D = 10.0    # km
@@ -239,7 +239,7 @@ def build_problem(inst: Instance, prm: Params, n_stops: int, stops_mode: str) ->
     stops = []
     out = inst.out_arcs()
     for k, i in idx.items():
-        g = inst.arcs.get((GATE_ID, k))
+        g = inst.arcs.get((inst.gate, k))
         nxt = [(idx[l], t, d) for l, t, d in out.get(k, []) if l in idx]
         stops.append(Stop(
             id=i, key=k,
@@ -408,14 +408,12 @@ def main() -> None:
     ap.add_argument("--out-dir", default=str(ROOT / "results/timefold"))
     ap.add_argument("--sample-stops", type=int, default=None, help="random subset of candidate stops (testing)")
     ap.add_argument("--seed", type=int, default=0, help="seed of the random stop subset")
-    prm_default = Params()
-    for name, val in vars(prm_default).items():
-        ap.add_argument(f"--{name.replace('_', '-')}", type=type(val), default=val)
+    add_line_args(ap)
     args = ap.parse_args()
 
-    prm = Params(**{k: getattr(args, k) for k in vars(prm_default)})
-    print("Loading data...", flush=True)
-    inst = load_instance(sample_stops=args.sample_stops, seed=args.seed)
+    prm = params_from_args(args)
+    print(f"Loading data for line {args.line}...", flush=True)
+    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed)
     print(f"{len(inst.stops)} candidate stops, {len(inst.arcs)} arcs, {len(inst.pois)} POIs", flush=True)
 
     out_dir = Path(args.out_dir)
@@ -429,7 +427,8 @@ def main() -> None:
                             args.tabu_entity, args.tabu_value, args.tabu_move, args.ts_accepted, args.sa_temp,
                             args.late_size)
                 res.update({"sample_stops": args.sample_stops, "seed": args.seed, "time_limit_s": args.time_limit})
-                (out_dir / f"Timefold-{algo}_N{n}_{args.stops_mode}{tag}_rs{rs}.json").write_text(
+                res["line"] = inst.line
+                (out_dir / f"{inst.line}_Timefold-{algo}_N{n}_{args.stops_mode}{tag}_rs{rs}.json").write_text(
                     json.dumps({"params": vars(prm), **res}, indent=2, ensure_ascii=False))
                 summary.append(res)
                 if "objective" in res:
@@ -440,12 +439,12 @@ def main() -> None:
                 else:
                     print(f"  {res['status']} ({res['timefold_score']}) after {res['solve_time_s']:.1f}s")
 
-    cols = ["solver", "sample_stops", "seed", "random_seed", "n_stops", "status", "objective", "operator_cost",
+    cols = ["line", "solver", "sample_stops", "seed", "random_seed", "n_stops", "status", "objective", "operator_cost",
             "user_cost", "buses", "city_time_min", "length_km", "avg_user_time_min", "time_to_first_s",
             "time_to_best_s", "solve_time_s", "overhead_s", "time_limit_s", "route"]
     df = pd.DataFrame([{c: r.get(c) for c in cols} for r in summary])
     df["route"] = df["route"].apply(lambda r: " -> ".join(r) if isinstance(r, list) else r)
-    df.to_csv(out_dir / "summary.csv", index=False, mode="a", header=not (out_dir / "summary.csv").exists())
+    append_summary(df, out_dir / "summary.csv")
     print(df.drop(columns="route").to_string(index=False))
 
 

@@ -632,10 +632,54 @@ començar a executar les configuracions, les exactes
 crec qho he executat llegint les parades que no eren
 
 
-# 17
+# 17 nov
 
 les parades de {'SF-LP', 'SF-VL'} no es fan servir ja que no son reachable pel bus IU, pero sembla que si ho són des de SF-PF mirant google maps.
 A la velocitat del problema tardes 17 min no 11, llavors es queden filtrades ja que t > 15. Les elimino al stop reduction i torno a carregar el graph
 
 l'exacte amb 6 parades no funciona, ni dp de 3 hores, pero no troba ni best bound,mirem que passa
+
+# 18 nov
+
+fer les runs amb heuristiques i amb 6,7,8 parades
+les heuristiques pymoo i hexaly amb poques parades repliquen els resultats calcats als solvers exactes (pymoo fins a 7 i )
+
+# 21 novembre
+
+pymoo GA no convergix tan bé com pymoo NSGA dp de 4 parades, 
+
+faig rerun 4-8 amb 30 seeds per GA, (fet)
+i run per 8 parades 30 seed NSGA. (fet)
+ Hexaly igual, 30 seed per n = 8 (fet)
+
+
+# 23 novembre
+
+cambiat codi per acceptar linia com a input
+
+timefold TS SA (potser altres alforitmes) 
+timefold TS (fet)
+timefold SA (fet)
+cpsat lns 7-8 to-do
+
+# 24 novembre
+
+cpsat lns 7-8 (fent)
+timefold LA (to-do)
+timefols  GD (to-do)
+timefold HC (to-do)
+
+busuem altres busos començant per e8 https://territori.gencat.cat/ca/serveis/visors-cartografia/bases-cartografiques/infraestructures-mobilitat/autobusos-interurbans/index.html
+
+# 26 de novembre
+
+buscar altres linies interurbanes, amb noves city gates 
+
+- A6 santcu 
+- A1 Sabadell
+- A2 - Badia
+- 501 montonrnès
+- e21 mollet (molt semblant al de dalt)
+- e12 vic (mlt smblant als altres dos)
+- e15.1 vilanova (bo)
 

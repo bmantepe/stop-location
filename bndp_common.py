@@ -2,14 +2,23 @@
 
 Implements the cost functions of Roca-Riu, Estrada & Trapote (2012),
 "The design of interurban bus networks in city centers", for a single
-interurban route (Mataró -> Barcelona, line e11) entering Barcelona through
-the city gate.
+interurban route entering Barcelona through a city gate.
+
+Lines: the line to optimise (--line, default E11) selects
+  - its demand: the row of Demand_matrix.csv whose index is the line,
+  - its operation: frequency (buses/h), travel_time (origin -> gate, min) and
+    rest_driver (min) from parameters.csv,
+  - its city gate: the optional `city_gate` column of parameters.csv (an `origen` id of
+    Cost_matrix.csv); Glories is used while that column is missing or empty.
+Line names are matched case-insensitively, also ignoring a variant suffix: "E11" matches
+"e11.1" in parameters.csv.
 
 Units: times in minutes in the data, converted to hours for costs; distances in km.
 """
 
 from __future__ import annotations
 
+import argparse
 import heapq
 import math
 import random
@@ -22,9 +31,12 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent
 COST_MATRIX = ROOT / "Data/Feed_optimization/Cost_matrix.csv"
 DEMAND_MATRIX = ROOT / "Data/Feed_optimization/Demand_matrix.csv"
-CANDIDATE_FILES = [ROOT / f"Nodes/N-{m}-Sol.csv" for m in ("Bus", "FGC", "Tram", "Metro")]
+LINE_PARAMETERS = ROOT / "Data/Feed_optimization/parameters.csv"
+STOPS_FILE = ROOT / "Nodes/N-All-Sol.csv"
 POI_FILE = ROOT / "Nodes/N-POIs.csv"
-GATE_ID = "Glories - City Gate"
+GATE_ID = "Glories - City Gate"   # default city gate (lines without `city_gate` in parameters.csv)
+DEFAULT_LINE = "E11"
+LINE_PARAMS = ("frequency", "t_outside_h", "t_rest_h")  # taken from parameters.csv
 
 
 @dataclass
@@ -51,6 +63,8 @@ class Instance:
     poi_cost: dict[str, dict[str, float]]              # stop -> {poi: perceived minutes stop -> poi}
     names: dict[str, str] = field(default_factory=dict)
     poi_names: dict[str, str] = field(default_factory=dict)
+    line: str = DEFAULT_LINE
+    gate: str = GATE_ID
 
     def out_arcs(self) -> dict[str, list[tuple[str, float, float]]]:
         out: dict[str, list[tuple[str, float, float]]] = {}
@@ -59,10 +73,71 @@ class Instance:
         return out
 
 
+def _match_line(line: str, options, what: str) -> str:
+    """Exact (case-insensitive) match, else match ignoring a ".N" variant suffix."""
+    opts = [str(o) for o in options]
+    exact = [o for o in opts if o.lower() == str(line).strip().lower()]
+    if exact:
+        return exact[0]
+    key = str(line).strip().lower().split(".")[0]
+    loose = [o for o in opts if o.lower().split(".")[0] == key]
+    if len(loose) == 1:
+        return loose[0]
+    if not loose:
+        raise ValueError(f"line '{line}' not found in {what}; available: {opts}")
+    raise ValueError(f"line '{line}' is ambiguous in {what}: {loose}; give the exact name")
+
+
+def line_parameters(line: str = DEFAULT_LINE) -> dict:
+    """Row of parameters.csv for the line (keys: line, frequency, travel_time, rest_driver[, city_gate])."""
+    df = pd.read_csv(LINE_PARAMETERS, dtype={"line": str})
+    name = _match_line(line, df["line"], LINE_PARAMETERS.name)
+    return df[df["line"] == name].iloc[0].to_dict()
+
+
+def line_params(line: str = DEFAULT_LINE, **overrides) -> Params:
+    """Params of a line: frequency, T_A and T_rest from parameters.csv, the rest from Params
+    defaults; any non-None override (e.g. from the command line) wins."""
+    row = line_parameters(line)
+    prm = Params(frequency=float(row["frequency"]), t_outside_h=float(row["travel_time"]) / 60,
+                 t_rest_h=float(row["rest_driver"]) / 60)
+    for k, v in overrides.items():
+        if v is not None:
+            setattr(prm, k, v)
+    return prm
+
+
+def add_line_args(ap: argparse.ArgumentParser) -> None:
+    """--line plus one flag per model parameter (default: parameters.csv / Params defaults)."""
+    ap.add_argument("--line", default=DEFAULT_LINE,
+                    help=f"line to optimise (Demand_matrix.csv index / parameters.csv line), default {DEFAULT_LINE}")
+    for name, val in vars(Params()).items():
+        src = "parameters.csv of the line" if name in LINE_PARAMS else str(val)
+        ap.add_argument(f"--{name.replace('_', '-')}", type=type(val), default=None, help=f"default: {src}")
+
+
+def params_from_args(args: argparse.Namespace) -> Params:
+    return line_params(args.line, **{k: getattr(args, k) for k in vars(Params())})
+
+
+def append_summary(df: pd.DataFrame, path: Path) -> None:
+    """Append rows to a summary CSV; if the existing columns differ (e.g. an older file without
+    `line`), the file is rewritten with the union of columns so values stay aligned."""
+    path = Path(path)
+    if path.exists():
+        old = pd.read_csv(path)
+        if list(old.columns) != list(df.columns):
+            if "line" not in old.columns and "line" in df.columns:
+                old.insert(0, "line", DEFAULT_LINE)  # rows written before lines existed were all E11
+            pd.concat([old, df], ignore_index=True).to_csv(path, index=False)
+            return
+    df.to_csv(path, index=False, mode="a", header=not path.exists())
+
+
 def load_instance(
-    demand_row: str | None = None, sample_stops: int | None = None, seed: int = 0
+    line: str = DEFAULT_LINE, sample_stops: int | None = None, seed: int = 0
 ) -> Instance:
-    """Load the full instance, or a random subset of `sample_stops` candidate stops (for testing)."""
+    """Load the instance of a line, or a random subset of `sample_stops` candidate stops (for testing)."""
     cm = pd.read_csv(COST_MATRIX, dtype={"origen": str, "dest": str}).drop_duplicates()
     dups = cm.duplicated(["origen", "dest"]).sum()
     if dups:
@@ -72,12 +147,21 @@ def load_instance(
     arc_rows = cm[cm["distance"].notna()]
 
     dm = pd.read_csv(DEMAND_MATRIX, index_col=0)
-    row = dm.loc[demand_row] if demand_row else dm.iloc[0]
+    dm.index = dm.index.astype(str)
+    line_name = _match_line(line, dm.index, DEMAND_MATRIX.name)
+    row = dm.loc[line_name]
+    if isinstance(row, pd.DataFrame):
+        raise ValueError(f"line '{line_name}' has {len(row)} rows in {DEMAND_MATRIX.name}")
     demand = {str(c): float(v) for c, v in row.items() if v > 0}
 
-    cand = pd.read_csv('Nodes/N-All-Sol.csv', dtype={"id": str})
+    gate = line_parameters(line).get("city_gate")
+    gate = str(gate).strip() if isinstance(gate, str) and gate.strip() else GATE_ID
+    if gate not in set(arc_rows["origen"]):
+        raise ValueError(f"city gate '{gate}' of line {line_name} has no arcs in {COST_MATRIX.name}")
+
+    cand = pd.read_csv(STOPS_FILE, dtype={"id": str})
     names = dict(zip(cand["id"], cand["name"]))
-    names[GATE_ID] = GATE_ID
+    names[gate] = gate
     poi_df = pd.read_csv(POI_FILE, dtype={"id": str})
     poi_names = dict(zip(poi_df["id"], poi_df["id"]))
 
@@ -89,7 +173,7 @@ def load_instance(
 
     arcs = {}
     for k, l, t, d in arc_rows[["origen", "dest", "cost", "distance"]].itertuples(index=False):
-        if (k == GATE_ID or k in stop_set) and l in stop_set and k != l:
+        if (k == gate or k in stop_set) and l in stop_set and k != l:
             arcs[(k, l)] = (float(t), float(d))
 
     poi_cost: dict[str, dict[str, float]] = {k: {} for k in stops}
@@ -103,7 +187,7 @@ def load_instance(
         raise ValueError(f"POIs without any stop -> POI path: {missing}")
 
     inst = Instance(stops=stops, pois=pois, demand=demand, arcs=arcs, poi_cost=poi_cost, names=names,
-                    poi_names=poi_names)
+                    poi_names=poi_names, line=line_name, gate=gate)
     return subset_instance(inst, sample_stops, seed) if sample_stops else inst
 
 
@@ -113,7 +197,7 @@ def subset_instance(inst: Instance, n_stops: int, seed: int = 0) -> Instance:
         return inst
     stops = sorted(random.Random(seed).sample(inst.stops, n_stops))
     s = set(stops)
-    arcs = {(k, l): v for (k, l), v in inst.arcs.items() if l in s and (k == GATE_ID or k in s)}
+    arcs = {(k, l): v for (k, l), v in inst.arcs.items() if l in s and (k == inst.gate or k in s)}
     return Instance(
         stops=stops,
         pois=inst.pois,
@@ -122,13 +206,15 @@ def subset_instance(inst: Instance, n_stops: int, seed: int = 0) -> Instance:
         poi_cost={k: inst.poi_cost[k] for k in stops},
         names=inst.names,
         poi_names=inst.poi_names,
+        line=inst.line,
+        gate=inst.gate,
     )
 
 
 def hops_from_gate(inst: Instance) -> dict[str, int]:
     out = inst.out_arcs()
-    hops = {GATE_ID: 0}
-    q = deque([GATE_ID])
+    hops = {inst.gate: 0}
+    q = deque([inst.gate])
     while q:
         k = q.popleft()
         for l, _, _ in out.get(k, []):
@@ -140,8 +226,8 @@ def hops_from_gate(inst: Instance) -> dict[str, int]:
 
 def shortest_time_from_gate(inst: Instance) -> dict[str, float]:
     out = inst.out_arcs()
-    dist = {GATE_ID: 0.0}
-    pq = [(0.0, GATE_ID)]
+    dist = {inst.gate: 0.0}
+    pq = [(0.0, inst.gate)]
     while pq:
         dk, k = heapq.heappop(pq)
         if dk > dist.get(k, math.inf):
@@ -166,7 +252,7 @@ def evaluate_route(inst: Instance, prm: Params, route: list[str]) -> dict:
         raise ValueError("route visits a stop twice")
 
     arrival, t_city, length = {}, 0.0, 0.0
-    prev = GATE_ID
+    prev = inst.gate
     for k in route:
         if (prev, k) not in inst.arcs:
             raise ValueError(f"arc {prev} -> {k} does not exist")
@@ -202,6 +288,8 @@ def evaluate_route(inst: Instance, prm: Params, route: list[str]) -> dict:
     c_op = buses * prm.ct * prm.t0 + prm.cd * length
     c_user = prm.vot * user_minutes / 60
     return {
+        "line": inst.line,
+        "city_gate": inst.gate,
         "route": list(route),
         "n_stops": len(route),
         "city_time_min": t_city,

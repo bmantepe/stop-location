@@ -52,7 +52,7 @@ import pandas as pd
 from ortools.sat.python import cp_model
 
 from b1_exact_ortools import position_sets
-from bndp_common import GATE_ID, ROOT, Instance, Params, evaluate_route, load_instance
+from bndp_common import ROOT, append_summary, Instance, Params, add_line_args, evaluate_route, load_instance, params_from_args
 
 TIME_SCALE = 100       # 1 unit = 0.01 min
 W_SCALE = 100          # resolution of the w_iu weight
@@ -65,7 +65,7 @@ def greedy_route(inst: Instance, prm: Params, S: list[set[str]], n_stops: int, s
     route: list[str] = []
     best_obj = math.inf
     for p in range(1, n_stops + 1):
-        tail = route[-1] if route else GATE_ID
+        tail = route[-1] if route else inst.gate
         cands = [l for l, _, _ in out.get(tail, []) if l in S[p] and l not in route]
         if not cands:
             break
@@ -131,7 +131,7 @@ def build_and_solve(
     # --- Positions: s_p (stop index) with a one-hot channel x[p][i] <=> (s_p == i)
     s, x, t, d, tables, t_ub = {}, {}, {}, {}, {}, {}
     for p in P:
-        tails = [GATE_ID] if p == 1 else sorted(S[p - 1])
+        tails = [inst.gate] if p == 1 else sorted(S[p - 1])
         tup = []
         for k in tails:
             for l, tt, dd in out.get(k, []):
@@ -214,7 +214,7 @@ def build_and_solve(
     hint = greedy_route(inst, prm, S, n_stops, stops_mode) if use_hint else None
     if hint:
         sv = {p: stop_idx[hint[p - 1]] if p <= len(hint) else end[p] for p in P}
-        prev, acc, arr = GATE_ID, 0, {}
+        prev, acc, arr = inst.gate, 0, {}
         for p in P:
             m.add_hint(s[p], sv[p])
             for i, lit in x[p].items():
@@ -312,14 +312,12 @@ def main() -> None:
     ap.add_argument("--out-dir", default=str(ROOT / "results/cpsat"))
     ap.add_argument("--sample-stops", type=int, default=None, help="random subset of candidate stops (testing)")
     ap.add_argument("--seed", type=int, default=0, help="seed of the random stop subset")
-    prm_default = Params()
-    for name, val in vars(prm_default).items():
-        ap.add_argument(f"--{name.replace('_', '-')}", type=type(val), default=val)
+    add_line_args(ap)
     args = ap.parse_args()
 
-    prm = Params(**{k: getattr(args, k) for k in vars(prm_default)})
-    print("Loading data...", flush=True)
-    inst = load_instance(sample_stops=args.sample_stops, seed=args.seed)
+    prm = params_from_args(args)
+    print(f"Loading data for line {args.line}...", flush=True)
+    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed)
     print(f"{len(inst.stops)} candidate stops, {len(inst.arcs)} arcs, {len(inst.pois)} POIs", flush=True)
 
     out_dir = Path(args.out_dir)
@@ -332,7 +330,8 @@ def main() -> None:
                               args.lns_only, not args.no_hint, args.gap, args.log, presolve=args.presolve)
         res.update({"sample_stops": args.sample_stops, "seed": args.seed, "cp_seed": args.cp_seed,
                     "time_limit_s": args.time_limit})
-        (out_dir / f"{name}_N{n}_{args.stops_mode}{tag}_cp{args.cp_seed}.json").write_text(
+        res["line"] = inst.line
+        (out_dir / f"{inst.line}_{name}_N{n}_{args.stops_mode}{tag}_cp{args.cp_seed}.json").write_text(
             json.dumps({"params": vars(prm), **res}, indent=2, ensure_ascii=False))
         summary.append(res)
         if "objective" in res:
@@ -344,12 +343,12 @@ def main() -> None:
         else:
             print(f"  {res['status']} after {res['solve_time_s']:.1f}s")
 
-    cols = ["solver", "sample_stops", "seed", "cp_seed", "n_stops", "status", "objective", "best_bound", "gap",
+    cols = ["line", "solver", "sample_stops", "seed", "cp_seed", "n_stops", "status", "objective", "best_bound", "gap",
             "operator_cost", "user_cost", "buses", "city_time_min", "length_km", "avg_user_time_min",
             "time_to_first_s", "time_to_best_s", "solve_time_s", "time_limit_s", "route"]
     df = pd.DataFrame([{c: r.get(c) for c in cols} for r in summary])
     df["route"] = df["route"].apply(lambda r: " -> ".join(r) if isinstance(r, list) else r)
-    df.to_csv(out_dir / "summary.csv", index=False, mode="a", header=not (out_dir / "summary.csv").exists())
+    append_summary(df, out_dir / "summary.csv")
     print(df.drop(columns="route").to_string(index=False))
 
 

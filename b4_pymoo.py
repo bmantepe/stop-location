@@ -67,7 +67,7 @@ from pymoo.termination import get_termination
 
 from b1_exact_ortools import position_sets
 from b2_cpsat import greedy_route
-from bndp_common import GATE_ID, ROOT, Instance, Params, evaluate_route, load_instance
+from bndp_common import ROOT, append_summary, Instance, Params, add_line_args, evaluate_route, load_instance, params_from_args
 
 GATE = -1
 
@@ -83,7 +83,7 @@ class Network:
         self.out: dict[int, set[int]] = {GATE: set()}
         self.inn: dict[int, set[int]] = {}
         for (k, l), td in inst.arcs.items():
-            a = GATE if k == GATE_ID else idx[k]
+            a = GATE if k == inst.gate else idx[k]
             b = idx[l]
             self.arc[(a, b)] = td
             self.out.setdefault(a, set()).add(b)
@@ -452,14 +452,12 @@ def main() -> None:
     ap.add_argument("--out-dir", default=str(ROOT / "results/pymoo"))
     ap.add_argument("--sample-stops", type=int, default=None, help="random subset of candidate stops (testing)")
     ap.add_argument("--seed", type=int, default=0, help="seed of the random stop subset")
-    prm_default = Params()
-    for name, val in vars(prm_default).items():
-        ap.add_argument(f"--{name.replace('_', '-')}", type=type(val), default=val)
+    add_line_args(ap)
     args = ap.parse_args()
 
-    prm = Params(**{k: getattr(args, k) for k in vars(prm_default)})
-    print("Loading data...", flush=True)
-    inst = load_instance(sample_stops=args.sample_stops, seed=args.seed)
+    prm = params_from_args(args)
+    print(f"Loading data for line {args.line}...", flush=True)
+    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed)
     print(f"{len(inst.stops)} candidate stops, {len(inst.arcs)} arcs, {len(inst.pois)} POIs", flush=True)
 
     out_dir = Path(args.out_dir)
@@ -476,7 +474,8 @@ def main() -> None:
                             "time_limit_s": args.time_limit or None, "max_gen": args.n_gen,
                             "max_evals": args.n_evals, "stall_gens": args.stall_gens,
                             "stall_time_s": args.stall_time, "target": args.target})
-                (out_dir / f"pymoo-{algo}_N{n}_{args.stops_mode}{tag}_rs{rs}.json").write_text(
+                res["line"] = inst.line
+                (out_dir / f"{inst.line}_pymoo-{algo}_N{n}_{args.stops_mode}{tag}_rs{rs}.json").write_text(
                     json.dumps({"params": vars(prm), **res}, indent=2, ensure_ascii=False))
                 summary.append(res)
                 if "objective" in res:
@@ -489,14 +488,14 @@ def main() -> None:
                 else:
                     print(f"  {res['status']}")
 
-    cols = ["solver", "sample_stops", "seed", "random_seed", "n_stops", "stops_mode", "status", "objective",
+    cols = ["line", "solver", "sample_stops", "seed", "random_seed", "n_stops", "stops_mode", "status", "objective",
             "operator_cost", "user_cost", "buses", "city_time_min", "length_km", "avg_user_time_min",
             "time_to_first_s", "time_to_best_s", "solve_time_s", "stop_reason", "time_limit_s", "max_gen",
             "max_evals", "stall_gens", "stall_time_s", "target", "n_gen", "n_evals", "pop_size",
             "p_cross", "p_mut", "greedy_start", "route"]
     df = pd.DataFrame([{c: r.get(c) for c in cols} for r in summary])
     df["route"] = df["route"].apply(lambda r: " -> ".join(r) if isinstance(r, list) else r)
-    df.to_csv(out_dir / "summary.csv", index=False, mode="a", header=not (out_dir / "summary.csv").exists())
+    append_summary(df, out_dir / "summary.csv")
     print(df.drop(columns="route").to_string(index=False))
 
 

@@ -16,7 +16,7 @@ import time
 
 from b1_exact_ortools import build_and_solve
 from b2_cpsat import build_and_solve as cpsat_solve
-from bndp_common import GATE_ID, Instance, Params, evaluate_route, load_instance, subset_instance
+from bndp_common import DEFAULT_LINE, Instance, Params, evaluate_route, line_params, load_instance, subset_instance
 
 
 def brute_force(inst: Instance, prm: Params, n_stops: int, stops_mode: str) -> tuple[float, list[str], int]:
@@ -33,7 +33,7 @@ def brute_force(inst: Instance, prm: Params, n_stops: int, stops_mode: str) -> t
                 best = (obj, list(route), 0)
         if len(route) == n_stops:
             return
-        for l, _, _ in out.get(route[-1] if route else GATE_ID, []):
+        for l, _, _ in out.get(route[-1] if route else inst.gate, []):
             if l not in visited:
                 route.append(l)
                 visited.add(l)
@@ -52,10 +52,11 @@ def main() -> None:
     ap.add_argument("--n-stops", type=int, nargs="+", default=[1, 2, 3])
     ap.add_argument("--solvers", nargs="+", default=["SCIP", "HIGHS"])
     ap.add_argument("--stops-mode", choices=["eq", "max"], default="eq")
+    ap.add_argument("--line", default=DEFAULT_LINE)
     args = ap.parse_args()
 
-    prm = Params()
-    full = load_instance()
+    prm = line_params(args.line)
+    full = load_instance(args.line)
     failures, rows = 0, []
     for size in args.sizes:
         for seed in args.seeds:

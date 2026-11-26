@@ -53,13 +53,16 @@ Validation against brute-force enumeration on random subsets: python b0_check_ex
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import time
 from pathlib import Path
 
 from ortools.linear_solver import pywraplp
+from ortools.math_opt.io.python import mps_converter
+from ortools.math_opt.python import mathopt
 
-from bndp_common import GATE_ID, ROOT, Instance, Params, evaluate_route, load_instance
+from bndp_common import ROOT, append_summary, Instance, Params, add_line_args, evaluate_route, load_instance, params_from_args
 
 STATUS = {
     pywraplp.Solver.OPTIMAL: "OPTIMAL",
@@ -71,10 +74,39 @@ STATUS = {
 }
 
 
+def _solve_highs_mathopt(solver, time_limit_s, rel_gap, threads, verbose):
+    """Solve the pywraplp model with HiGHS through MathOpt.
+
+    pywraplp's HiGHS wrapper discards HiGHS's incumbent when the time limit is reached
+    (status 99, "No solution exists"); MathOpt keeps it. The model is passed as MPS with
+    obfuscated names (stop ids contain spaces), so variables are matched by position.
+    """
+    mo = mathopt.Model.from_model_proto(mps_converter.mps_to_model_proto(solver.ExportModelAsMpsFormat(False, True)))
+    params = mathopt.SolveParameters(enable_output=verbose)
+    if time_limit_s:
+        params.time_limit = datetime.timedelta(seconds=float(time_limit_s))
+    if rel_gap is not None:
+        params.relative_gap_tolerance = rel_gap
+    # MathOpt rejects `threads` for HiGHS (HiGHS chooses its own thread count), so it is ignored
+    r = mathopt.solve(mo, mathopt.SolverType.HIGHS, params=params)
+    reason = r.termination.reason
+    if reason == mathopt.TerminationReason.OPTIMAL:
+        status = "OPTIMAL"
+    elif r.has_primal_feasible_solution():
+        status = "FEASIBLE"  # stopped by a limit with an incumbent
+    elif reason == mathopt.TerminationReason.INFEASIBLE:
+        return "INFEASIBLE", None, None, None
+    else:
+        return f"NO_SOLUTION ({reason.name})", None, None, None
+    vals = r.variable_values()
+    by_index = dict(zip((v.index() for v in solver.variables()), (vals[v] for v in mo.variables())))
+    return status, (lambda v: by_index[v.index()]), r.objective_value(), r.best_objective_bound()
+
+
 def position_sets(inst: Instance, n_stops: int, stops_mode: str) -> list[set[str]]:
     """S_p for p = 1..N (index 0 unused): stops that can occupy position p."""
     out = inst.out_arcs()
-    fwd: list[set[str]] = [set(), {l for l, _, _ in out.get(GATE_ID, [])}]
+    fwd: list[set[str]] = [set(), {l for l, _, _ in out.get(inst.gate, [])}]
     for _ in range(2, n_stops + 1):
         fwd.append({l for k in fwd[-1] for l, _, _ in out.get(k, [])})
     if stops_mode == "max":
@@ -112,7 +144,7 @@ def build_and_solve(
     out = inst.out_arcs()
     layer_arcs: dict[int, dict[tuple[str, str], tuple[float, float]]] = {}
     for p in P:
-        tails = [GATE_ID] if p == 1 else sorted(S[p - 1])
+        tails = [inst.gate] if p == 1 else sorted(S[p - 1])
         layer_arcs[p] = {(k, l): (t, d) for k in tails for l, t, d in out.get(k, []) if l in S[p]}
 
     # --- Route variables
@@ -201,40 +233,48 @@ def build_and_solve(
         f"{len(positions_of)} stops, {n_arcs} layered arcs (built in {build_s:.1f}s)",
         flush=True,
     )
-    status = solver.Solve(sp)
+    if solver_name.upper() == "HIGHS":
+        status, value, obj, best_bound = _solve_highs_mathopt(solver, time_limit_s, rel_gap, threads, verbose)
+    else:
+        code = solver.Solve(sp)
+        status = STATUS.get(code, str(code))
+        ok = code in (pywraplp.Solver.OPTIMAL, pywraplp.Solver.FEASIBLE)
+        value = (lambda v: v.solution_value()) if ok else None
+        obj = solver.Objective().Value() if ok else None
+        best_bound = solver.Objective().BestBound() if ok else None
     solve_s = time.perf_counter() - t_start - build_s
 
     res.update({
-        "status": STATUS.get(status, str(status)),
+        "status": status,
         "build_time_s": build_s,
         "solve_time_s": solve_s,
         "n_vars": solver.NumVariables(),
         "n_constraints": solver.NumConstraints(),
     })
-    if status not in (pywraplp.Solver.OPTIMAL, pywraplp.Solver.FEASIBLE):
+    if value is None:
         return res
 
     # --- Extract route: the arc used at each position
     route = []
     for p in P:
-        used = [l for (_, l), var in x[p].items() if var.solution_value() > 0.5]
+        used = [l for (_, l), var in x[p].items() if value(var) > 0.5]
         if not used:
             break
         route.append(used[0])
-
-    best_bound = solver.Objective().BestBound()
-    obj = solver.Objective().Value()
     ev = evaluate_route(inst, prm, route)
     res.update(
         {
             "mip_objective": obj,
             "best_bound": best_bound,
-            "gap": abs(obj - best_bound) / max(abs(obj), 1e-9),
+            # the route's true cost (users at their best stop) is a valid upper bound and can be
+            # below the MIP incumbent value before optimality, so the gap uses it
+            "gap": abs(ev["objective"] - best_bound) / max(abs(ev["objective"]), 1e-9),
             "route_names": [inst.names.get(k, k) for k in route],
             **ev,
         }
     )
-    if abs(ev["objective"] - obj) > 1e-4 * max(1.0, abs(obj)):
+    tol = 1e-4 * max(1.0, abs(obj))
+    if ev["objective"] > obj + tol or (status == "OPTIMAL" and abs(ev["objective"] - obj) > tol):
         print(f"  WARNING: MIP objective {obj:.4f} != evaluated objective {ev['objective']:.4f}")
     return res
 
@@ -244,8 +284,8 @@ def main() -> None:
     ap.add_argument("--n-stops", type=int, nargs="+", default=[2], help="number of stops (one solve per value)")
     ap.add_argument("--stops-mode", choices=["eq", "max"], default="eq", help="exactly N stops or at most N")
     ap.add_argument("--solver", nargs="+", default=["HIGHS"], help="HIGHS (fastest here), SCIP, CBC, ...")
-    ap.add_argument("--time-limit", type=float, default=3600*3, help="seconds per solve")
-    ap.add_argument("--gap", type=float, default=0.01, help="relative MIP gap")
+    ap.add_argument("--time-limit", type=float, default=3600*12, help="seconds per solve")
+    ap.add_argument("--gap", type=float, default=0, help="relative MIP gap")
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--verbose", action="store_true", help="show solver log")
     ap.add_argument("--out-dir", default=str(ROOT / "results/exact"))
@@ -253,14 +293,12 @@ def main() -> None:
                     help="use a random subset of this many candidate stops (for testing)")
     ap.add_argument("--seed", type=int, default=0, help="seed of the random stop subset")
     # model parameters
-    prm_default = Params()
-    for name, val in vars(prm_default).items():
-        ap.add_argument(f"--{name.replace('_', '-')}", type=type(val), default=val)
+    add_line_args(ap)
     args = ap.parse_args()
 
-    prm = Params(**{k: getattr(args, k) for k in vars(prm_default)})
-    print("Loading data...", flush=True)
-    inst = load_instance(sample_stops=args.sample_stops, seed=args.seed)
+    prm = params_from_args(args)
+    print(f"Loading data for line {args.line}...", flush=True)
+    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed)
     print(f"{len(inst.stops)} candidate stops, {len(inst.arcs)} arcs, {len(inst.pois)} POIs, "
           f"{sum(inst.demand.values()):.0f} trips", flush=True)
 
@@ -274,7 +312,8 @@ def main() -> None:
                 inst, prm, n, solver_name, args.stops_mode, args.time_limit, args.gap, args.threads, args.verbose
             )
             res["sample_stops"], res["seed"] = args.sample_stops, args.seed
-            (out_dir / f"{solver_name}_N{n}_{args.stops_mode}{tag}.json").write_text(
+            res["line"] = inst.line
+            (out_dir / f"{inst.line}_{solver_name}_N{n}_{args.stops_mode}{tag}.json").write_text(
                 json.dumps({"params": vars(prm), **res}, indent=2, ensure_ascii=False)
             )
             summary.append(res)
@@ -289,13 +328,13 @@ def main() -> None:
             else:
                 print(f"  {res['status']} after {res['solve_time_s']:.1f}s")
 
-    cols = ["solver", "sample_stops", "seed", "n_stops", "status", "objective", "best_bound", "gap", "operator_cost", "user_cost",
+    cols = ["line", "solver", "sample_stops", "seed", "n_stops", "status", "objective", "best_bound", "gap", "operator_cost", "user_cost",
             "buses", "city_time_min", "length_km", "avg_user_time_min", "solve_time_s", "route"]
     import pandas as pd
 
     df = pd.DataFrame([{c: r.get(c) for c in cols} for r in summary])
     df["route"] = df["route"].apply(lambda r: " -> ".join(r) if isinstance(r, list) else r)
-    df.to_csv(out_dir / "summary.csv", index=False, mode="a", header=not (out_dir / "summary.csv").exists())
+    append_summary(df, out_dir / "summary.csv")
     print(df.drop(columns="route").to_string(index=False))
 
 
