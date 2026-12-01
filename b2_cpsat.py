@@ -312,12 +312,14 @@ def main() -> None:
     ap.add_argument("--out-dir", default=str(ROOT / "results/cpsat"))
     ap.add_argument("--sample-stops", type=int, default=None, help="random subset of candidate stops (testing)")
     ap.add_argument("--seed", type=int, default=0, help="seed of the random stop subset")
+    ap.add_argument("--radius", type=float, default=400, help="redundancy radius for stop filtering (m)")
     add_line_args(ap)
     args = ap.parse_args()
 
     prm = params_from_args(args)
     print(f"Loading data for line {args.line}...", flush=True)
-    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed)
+    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed, radius=args.radius)
+    n_candidates = len(inst.stops)
     print(f"{len(inst.stops)} candidate stops, {len(inst.arcs)} arcs, {len(inst.pois)} POIs", flush=True)
 
     out_dir = Path(args.out_dir)
@@ -329,8 +331,10 @@ def main() -> None:
         res = build_and_solve(inst, prm, n, args.stops_mode, args.time_limit, args.workers, args.cp_seed,
                               args.lns_only, not args.no_hint, args.gap, args.log, presolve=args.presolve)
         res.update({"sample_stops": args.sample_stops, "seed": args.seed, "cp_seed": args.cp_seed,
-                    "time_limit_s": args.time_limit})
+                    "time_limit_s": args.time_limit, "radius": args.radius})
         res["line"] = inst.line
+        res["n_candidates"] = n_candidates
+        res['radius'] = args.radius
         (out_dir / f"{inst.line}_{name}_N{n}_{args.stops_mode}{tag}_cp{args.cp_seed}.json").write_text(
             json.dumps({"params": vars(prm), **res}, indent=2, ensure_ascii=False))
         summary.append(res)
@@ -343,7 +347,7 @@ def main() -> None:
         else:
             print(f"  {res['status']} after {res['solve_time_s']:.1f}s")
 
-    cols = ["line", "solver", "sample_stops", "seed", "cp_seed", "n_stops", "status", "objective", "best_bound", "gap",
+    cols = ["line", "solver", "sample_stops", "seed", "radius", "n_cands", "cp_seed", "n_stops", "status", "objective", "best_bound", "gap",
             "operator_cost", "user_cost", "buses", "city_time_min", "length_km", "avg_user_time_min",
             "time_to_first_s", "time_to_best_s", "solve_time_s", "time_limit_s", "route"]
     df = pd.DataFrame([{c: r.get(c) for c in cols} for r in summary])

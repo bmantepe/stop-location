@@ -408,12 +408,14 @@ def main() -> None:
     ap.add_argument("--out-dir", default=str(ROOT / "results/timefold"))
     ap.add_argument("--sample-stops", type=int, default=None, help="random subset of candidate stops (testing)")
     ap.add_argument("--seed", type=int, default=0, help="seed of the random stop subset")
+    ap.add_argument('--radius', type=float, default=None, help="filter candidate stops by distance from the gate (km)")
     add_line_args(ap)
     args = ap.parse_args()
 
     prm = params_from_args(args)
     print(f"Loading data for line {args.line}...", flush=True)
-    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed)
+    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed,radius=args.radius)
+    n_candidates = len(inst.stops)
     print(f"{len(inst.stops)} candidate stops, {len(inst.arcs)} arcs, {len(inst.pois)} POIs", flush=True)
 
     out_dir = Path(args.out_dir)
@@ -428,6 +430,8 @@ def main() -> None:
                             args.late_size)
                 res.update({"sample_stops": args.sample_stops, "seed": args.seed, "time_limit_s": args.time_limit})
                 res["line"] = inst.line
+                res['radius'] = args.radius
+                res['n_candidates'] = n_candidates
                 (out_dir / f"{inst.line}_Timefold-{algo}_N{n}_{args.stops_mode}{tag}_rs{rs}.json").write_text(
                     json.dumps({"params": vars(prm), **res}, indent=2, ensure_ascii=False))
                 summary.append(res)

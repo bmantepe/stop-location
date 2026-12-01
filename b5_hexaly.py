@@ -276,6 +276,7 @@ def main() -> None:
     ap.add_argument("--out-dir", default=str(ROOT / "results/hexaly"))
     ap.add_argument("--sample-stops", type=int, default=None, help="random subset of candidate stops (testing)")
     ap.add_argument("--seed", type=int, default=0, help="seed of the random stop subset")
+    ap.add_argument("--radius", type=float, default=400, help="redundancy radius for stop filtering (m)")
     add_line_args(ap)
     args = ap.parse_args()
 
@@ -284,6 +285,7 @@ def main() -> None:
     prm = params_from_args(args)
     print(f"Loading data for line {args.line}...", flush=True)
     inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed)
+    n_candidates = len(inst.stops)
     print(f"{len(inst.stops)} candidate stops, {len(inst.arcs)} arcs, {len(inst.pois)} POIs", flush=True)
 
     out_dir = Path(args.out_dir)
@@ -302,6 +304,8 @@ def main() -> None:
                         "max_iterations": args.iterations, "stall_time_s": args.stall_time, "target": args.target,
                         "threads": args.threads})
             res["line"] = inst.line
+            res["n_candidates"] = n_candidates
+            res['radius'] = args.radius
             (out_dir / f"{inst.line}_Hexaly_N{n}_{args.stops_mode}{tag}_rs{rs}.json").write_text(
                 json.dumps({"params": vars(prm), **res}, indent=2, ensure_ascii=False))
             summary.append(res)
@@ -318,7 +322,7 @@ def main() -> None:
             else:
                 print(f"  {res['status']} after {res['solve_time_s']:.1f}s")
 
-    cols = ["line", "solver", "sample_stops", "seed", "random_seed", "n_stops", "stops_mode", "status", "objective",
+    cols = ["line", "solver", "sample_stops", "seed", "random_seed", "radius", "n_candidates", "n_stops", "stops_mode", "status", "objective",
             "best_bound", "gap", "operator_cost", "user_cost", "buses", "city_time_min", "length_km",
             "avg_user_time_min", "time_to_first_s", "time_to_best_s", "solve_time_s", "stop_reason", "n_iterations",
             "time_limit_s", "max_iterations", "stall_time_s", "target", "threads",

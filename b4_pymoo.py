@@ -452,12 +452,14 @@ def main() -> None:
     ap.add_argument("--out-dir", default=str(ROOT / "results/pymoo"))
     ap.add_argument("--sample-stops", type=int, default=None, help="random subset of candidate stops (testing)")
     ap.add_argument("--seed", type=int, default=0, help="seed of the random stop subset")
+    ap.add_argument("--radius", type=float, default=400, help="redundancy radius for stop filtering (m)")
     add_line_args(ap)
     args = ap.parse_args()
 
     prm = params_from_args(args)
     print(f"Loading data for line {args.line}...", flush=True)
-    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed)
+    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed, radius=args.radius)
+    n_candidate_stops = len(inst.stops)
     print(f"{len(inst.stops)} candidate stops, {len(inst.arcs)} arcs, {len(inst.pois)} POIs", flush=True)
 
     out_dir = Path(args.out_dir)
@@ -475,6 +477,8 @@ def main() -> None:
                             "max_evals": args.n_evals, "stall_gens": args.stall_gens,
                             "stall_time_s": args.stall_time, "target": args.target})
                 res["line"] = inst.line
+                res["n_candidates"] = n_candidate_stops
+                res['radius'] = args.radius
                 (out_dir / f"{inst.line}_pymoo-{algo}_N{n}_{args.stops_mode}{tag}_rs{rs}.json").write_text(
                     json.dumps({"params": vars(prm), **res}, indent=2, ensure_ascii=False))
                 summary.append(res)
@@ -488,7 +492,7 @@ def main() -> None:
                 else:
                     print(f"  {res['status']}")
 
-    cols = ["line", "solver", "sample_stops", "seed", "random_seed", "n_stops", "stops_mode", "status", "objective",
+    cols = ["line", "solver", "sample_stops", "seed", "random_seed", "radius", "n_candidates", "n_stops", "stops_mode", "status", "objective",
             "operator_cost", "user_cost", "buses", "city_time_min", "length_km", "avg_user_time_min",
             "time_to_first_s", "time_to_best_s", "solve_time_s", "stop_reason", "time_limit_s", "max_gen",
             "max_evals", "stall_gens", "stall_time_s", "target", "n_gen", "n_evals", "pop_size",

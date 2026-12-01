@@ -60,6 +60,8 @@ FGC Open Data provides stop information, but not the list of lines serving each 
 
 https://dadesobertes.fgc.cat/explore/assets/gtfs_stops/
 
+gtfs fgc. https://dadesobertes.fgc.cat/explore/assets/gtfs_zip/
+
 ### Routes
 
 Route geometries for each line (whole routes, not split into segments):
@@ -743,4 +745,143 @@ experiments: per una línia/subset de poques línies provar de solucionar el pro
 output esperat : un pes del cost operadora més gran hauria de constfruïr rutes més curtes un cost de usuari més gran hauria de cosntruïr rutes més llargues/específiques
 
 
+
+# 1 des
+
+rodigo dona Okey
+
+revisem la manera de reduïr parades, ara no eliminem les aïllades i podem seleccionar-ne més/menys jugant amb el radi
+
+---------------
+
+After Condition 3, the code stops deciding *which stops are important* and starts deciding *which physical stops to keep*. It uses stop locations to remove nearby lower-priority stops without losing geographic coverage.
+
+### 1. Load and project the stop locations
+
+```python
+stop_nodes = pd.read_csv("Nodes/N-Bus-Sol.csv").dropna(
+    subset=["id", "geometry"]
+).copy()
+stop_nodes["geometry"] = stop_nodes["geometry"].map(wkt.loads)
+stop_nodes = gpd.GeoDataFrame(
+    stop_nodes, geometry="geometry", crs="EPSG:4326"
+).to_crs("EPSG:25831").set_index("id")
+```
+
+`N-Bus-Sol.csv` contains the ID and point geometry for each interurban stop. The geometry is stored as text, so `wkt.loads` turns it into a spatial point. The source coordinates are longitude and latitude (`EPSG:4326`); the code converts them to `EPSG:25831`, a projected coordinate system where distances are in meters.
+
+The final `set_index("id")` makes it easy to look up a stop’s point by its ID.
+
+This uses **straight-line distance between stop points**. It does not use the exchange path lengths, because those describe routes between an interurban stop and a *local bus* stop—not distances between two interurban stops.
+
+### 2. Define the complete set of stops to consider
+
+```python
+all_origins = set(stop_nodes.index)
+rail_origins &= all_origins
+bus_interchange_origins &= all_origins
+```
+
+`all_origins` is the set of interurban stop IDs that have geometry in the nodes file. The two following lines limit the rail and bus-interchange groups to those same IDs, so the sets refer to valid candidate stops.
+
+A consequence is that a row with a missing geometry is excluded by `dropna` and won’t be considered. If every stop must be included, check for missing geometries before dropping those rows.
+
+### 3. Add rail stops to the kept set first
+
+```python
+keep_stops_set = set(rail_origins)
+```
+
+Rail-interchange stops are treated as **mandatory anchors**: they’re kept regardless of how close they are to one another. The greedy selection that follows compares other stops against these anchors.
+
+### 4. Rank every other stop by priority
+
+```python
+ranked_candidates = sorted(
+    all_origins - keep_stops_set,
+    key=lambda stop_id: (
+        stop_id in bus_interchange_origins,
+        int(origin_bus_line_counts.get(stop_id, 0)),
+        str(stop_id),
+    ),
+    reverse=True,
+)
+```
+
+This sorts the stops that aren’t already-kept rail stops, in this order:
+
+1. Stops in `bus_interchange_origins` come first.
+2. Within that group, stops with more local bus lines at the stop come first.
+3. The stop ID breaks ties, making the result repeatable.
+
+The local-line count is used as a **ranking**, not a cutoff here. So an isolated stop with few lines still gets a chance to be retained later.
+
+### 5. Greedily add stops that are far enough away
+
+```python
+for stop_id in ranked_candidates:
+    if not keep_stops_set:
+        keep_stops_set.add(stop_id)
+        continue
+
+    distance_to_kept = stop_nodes.loc[
+        sorted(keep_stops_set), "geometry"
+    ].distance(stop_nodes.at[stop_id, "geometry"]).min()
+
+    if distance_to_kept > REDUNDANCY_RADIUS_M:
+        keep_stops_set.add(stop_id)
+```
+
+For each stop, the code calculates its distance to **every stop already kept**, then takes the nearest one.
+
+- If it is farther than `REDUNDANCY_RADIUS_M` from the nearest kept stop, it is added.
+- If it is within the radius, it is treated as redundant and not added. Since higher-priority stops are considered first, the nearby stop already kept is the preferred representative of that cluster.
+- If there are no kept stops yet, the first candidate is added.
+
+For example, with a radius of 300 m, a 3-line stop 600 m from all retained stops is kept to maintain coverage. If it is 150 m from a higher-priority retained stop, it is omitted.
+
+### 6. Make the final lists
+
+```python
+keep_stops = sorted(keep_stops_set)
+remove_stops = sorted(all_origins - keep_stops_set)
+```
+
+These are the IDs you can use downstream. Sorting them makes the output consistent between runs.
+
+### 7. Check the resulting coverage
+
+```python
+kept_geometries = stop_nodes.loc[keep_stops, "geometry"]
+nearest_kept_distance_m = stop_nodes["geometry"].apply(
+    lambda geometry: kept_geometries.distance(geometry).min()
+)
+```
+
+This calculates, for each original stop, the distance to its nearest retained stop. A retained stop has distance zero to itself; a removed stop should be within `REDUNDANCY_RADIUS_M` of a retained stop.
+
+```python
+print("Total stops:", len(all_origins))
+print("Kept stops:", len(keep_stops))
+print("Removed stops:", len(remove_stops))
+print(
+    "Maximum distance from any original stop to a kept stop:",
+    f"{nearest_kept_distance_m.max():.1f} m",
+)
+```
+
+The last figure is a coverage check. It should be at most the radius, assuming the stop geometries are available and the distance calculation ran successfully.
+
+**Tuning:** increasing `REDUNDANCY_RADIUS_M` generally keeps fewer stops and permits a wider gap to the nearest retained stop. Decreasing it keeps more stops and tighter spacing. `MIN_BUS_LINES` affects which stops qualify as bus interchanges; the actual local-line count also affects their priority in the ranking.
+
+
+---------------
+
+
+tots els sumaris obtinguts fins ara són inútils. 
+farem que el radi (n parades) sigui un parametre dels solvers, per tant, toca 
+- tornar a calcular edges aegress, i dp seran filtrats abans del solver
+- tornar a correr el djikstra
+- tornar a recalcular cost matrix
+- modificar la lectura de les dades i aplicar el filtre
 

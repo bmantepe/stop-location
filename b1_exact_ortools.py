@@ -292,13 +292,15 @@ def main() -> None:
     ap.add_argument("--sample-stops", type=int, default=None,
                     help="use a random subset of this many candidate stops (for testing)")
     ap.add_argument("--seed", type=int, default=0, help="seed of the random stop subset")
+    ap.add_argument("--radius", type=float, default=400, help="redundancy radius for stop filtering (m)")
     # model parameters
     add_line_args(ap)
     args = ap.parse_args()
 
     prm = params_from_args(args)
     print(f"Loading data for line {args.line}...", flush=True)
-    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed)
+    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed, radius=args.radius)
+    n_candidates = len(inst.stops)
     print(f"{len(inst.stops)} candidate stops, {len(inst.arcs)} arcs, {len(inst.pois)} POIs, "
           f"{sum(inst.demand.values()):.0f} trips", flush=True)
 
@@ -313,6 +315,8 @@ def main() -> None:
             )
             res["sample_stops"], res["seed"] = args.sample_stops, args.seed
             res["line"] = inst.line
+            res["radius"] = args.radius
+            res['n_candidates'] = n_candidates
             (out_dir / f"{inst.line}_{solver_name}_N{n}_{args.stops_mode}{tag}.json").write_text(
                 json.dumps({"params": vars(prm), **res}, indent=2, ensure_ascii=False)
             )
@@ -328,7 +332,7 @@ def main() -> None:
             else:
                 print(f"  {res['status']} after {res['solve_time_s']:.1f}s")
 
-    cols = ["line", "solver", "sample_stops", "seed", "n_stops", "status", "objective", "best_bound", "gap", "operator_cost", "user_cost",
+    cols = ["line", "solver", "sample_stops", "seed", "radius", "n_stops", "status", "objective", "best_bound", "gap", "operator_cost", "user_cost",
             "buses", "city_time_min", "length_km", "avg_user_time_min", "solve_time_s", "route"]
     import pandas as pd
 

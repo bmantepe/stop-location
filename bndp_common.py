@@ -19,6 +19,8 @@ Units: times in minutes in the data, converted to hours for costs; distances in 
 from __future__ import annotations
 
 import argparse
+import geopandas as gpd
+from shapely import wkt
 import heapq
 import math
 import random
@@ -133,12 +135,127 @@ def append_summary(df: pd.DataFrame, path: Path) -> None:
             return
     df.to_csv(path, index=False, mode="a", header=not path.exists())
 
+def filter_stops(radius):
+    all_exchanges = pd.read_csv("Edges/Exchanges_with_Wait_Times.csv")
+    all_exchanges = all_exchanges[
+    all_exchanges["origen"].str.startswith("SB", na=False)
+    & all_exchanges["dest"].notna()].copy()
+
+    all_exchanges["geometry"] = all_exchanges["geometry"].apply(wkt.loads)
+    all_exchanges = gpd.GeoDataFrame(
+    all_exchanges, geometry="geometry", crs="EPSG:4326").to_crs("EPSG:25831")
+    all_exchanges["length_m"] = all_exchanges.geometry.length
+
+    self_exchanges = all_exchanges[
+    all_exchanges["type"].eq("Exchange - Self")
+    ].copy()
+
+    exchanges = all_exchanges[
+        all_exchanges["type"].ne("Exchange - Self")
+    ].copy()
+
+    rail_modes = {
+    "IU + Bus - Metro",
+    "IU + Bus - Tram",
+    "IU + Bus - FGC",
+    }
+
+    rail_origins = set(
+        exchanges.loc[exchanges["mode"].isin(rail_modes), "origen"]
+    )
+
+    bus_exchanges = exchanges[
+    exchanges["mode"].eq("IU + Bus - Bus")
+    ].copy()
+    bus_exchanges["local_bus_line"] = (
+        bus_exchanges["lines"].str.rsplit(" - ", n=1).str[-1]
+    )
+
+    bus_lines_per_destination = (
+    bus_exchanges
+    .groupby(["origen", "dest"])["local_bus_line"]
+    .nunique()
+    )
+
+
+    bus_interchange_origins = set(
+        bus_lines_per_destination[
+            bus_lines_per_destination >= 4
+        ].index.get_level_values("origen"))
+
+
+    origin_bus_exchanges = self_exchanges[
+    self_exchanges["mode"].eq("Bus - Bus")
+    ].copy()
+    origin_bus_exchanges["local_bus_line"] = (
+        origin_bus_exchanges["lines"].str.rsplit(" - ", n=1).str[-1]
+    )
+    origin_bus_line_counts = (
+        origin_bus_exchanges.groupby("origen")["local_bus_line"].nunique()
+    )
+
+    stop_nodes = pd.read_csv("Nodes/N-Bus-Sol.csv").dropna(
+    subset=["id", "geometry"]
+    ).copy()
+    stop_nodes["geometry"] = stop_nodes["geometry"].map(wkt.loads)
+    stop_nodes = gpd.GeoDataFrame(
+        stop_nodes, geometry="geometry", crs="EPSG:4326"
+    ).to_crs("EPSG:25831").set_index("id")
+
+    all_origins = set(stop_nodes.index)
+    rail_origins &= all_origins
+    bus_interchange_origins &= all_origins
+
+    keep_stops_set = set(rail_origins)
+
+    ranked_candidates = sorted(
+    all_origins - keep_stops_set,
+    key=lambda stop_id: (
+        stop_id in bus_interchange_origins,
+        int(origin_bus_line_counts.get(stop_id, 0)),
+        str(stop_id),
+    ),
+    reverse=True)
+
+    for stop_id in ranked_candidates:
+        if not keep_stops_set:
+            keep_stops_set.add(stop_id)
+            continue
+
+        distance_to_kept = stop_nodes.loc[
+            sorted(keep_stops_set), "geometry"
+        ].distance(stop_nodes.at[stop_id, "geometry"]).min()
+
+        if distance_to_kept > radius:
+            keep_stops_set.add(stop_id)
+
+
+    keep_stops = sorted(keep_stops_set)
+    remove_stops = sorted(all_origins - keep_stops_set)
+    print("Total stops:", len(all_origins))
+    print("Kept stops:", len(keep_stops))
+    print("Removed stops:", len(remove_stops))
+
+    return keep_stops
+
+
+
+
+
+
+
+
 
 def load_instance(
-    line: str = DEFAULT_LINE, sample_stops: int | None = None, seed: int = 0
+    line: str = DEFAULT_LINE, sample_stops: int | None = None, seed: int = 0, radius = 400
 ) -> Instance:
     """Load the instance of a line, or a random subset of `sample_stops` candidate stops (for testing)."""
+
+    keep_stops = filter_stops(radius)
+
     cm = pd.read_csv(COST_MATRIX, dtype={"origen": str, "dest": str}).drop_duplicates()
+    cm = cm[cm["origen"].isin(keep_stops) & cm["dest"].isin(keep_stops)]
+    
     dups = cm.duplicated(["origen", "dest"]).sum()
     if dups:
         raise ValueError(f"{dups} (origen, dest) pairs with conflicting values in the cost matrix")
@@ -159,7 +276,13 @@ def load_instance(
     if gate not in set(arc_rows["origen"]):
         raise ValueError(f"city gate '{gate}' of line {line_name} has no arcs in {COST_MATRIX.name}")
 
-    cand = pd.read_csv(STOPS_FILE, dtype={"id": str})
+    #cand = pd.read_csv(STOPS_FILE, dtype={"id": str})
+    bus_sol = pd.read_csv('Nodes/N-Bus-Sol.csv')
+    fgc_sol = pd.read_csv('Nodes/N-FGC-Sol.csv')
+    metro_sol = pd.read_csv('Nodes/N-Metro-Sol.csv')
+    tram_sol = pd.read_csv('Nodes/N-Tram-Sol.csv')
+    cand = pd.concat([bus_sol, fgc_sol, metro_sol, tram_sol], ignore_index=True)
+    cand = cand[cand["id"].isin(keep_stops)]
     names = dict(zip(cand["id"], cand["name"]))
     names[gate] = gate
     poi_df = pd.read_csv(POI_FILE, dtype={"id": str})
