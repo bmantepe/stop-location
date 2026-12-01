@@ -683,3 +683,64 @@ buscar altres linies interurbanes, amb noves city gates
 - e12 vic (mlt smblant als altres dos)
 - e15.1 vilanova (bo)
 
+
+
+
+# 27 novembre
+
+reunio amb rodrigo, hem dit que és molt important definir ve els experiments i els hem dividit en diferents. Les hem de formular com a preguntes
+avaluar trade off reducció de parades - objectiu
+
+comparar solucions donades pels models vs les parades ja existents
+comparar diferents city gates, i dins de cada city gate, diferents perfils de bus, més frequent, més llarg fora de barcelona...
+comparar heuristiques amb solucions exactes
+les millors heuristiques les podem extrapolar amb numeros de parades candidates superiors
+secudari: provar diferents combinacions de ro_u, ro_o
+
+Preguntes:
+
+ - 1. Els problems de routing son complexos computacionalment, per la qual cosa es requereix un filtratge de parades candidates. Quin és el trade-off entre qualitat de la solució i cost computacional? Quin és el límit de parades candidates que pot acceptar un solver exacte (suposem un time-limit aribitrari de 24h)?
+
+ objectiu : mirar l'escalablitat del problema
+
+Experiments : Amb una de les línies de bus considerades (agafarem l'e11 de mataró), estudiarem com es comporten els solvers exactes depenent de quantes parades candidates tingui el solver com a input i de quantes parades volguem que tingui la solució. Per tal de obtenir diferents nombres de parades candidates es revisaran els mètodes de filtratge de parades que s'han aplicat.
+
+Mètode de filtratge actual (adaptació del mètode del paper), que s'ha aplicat a només les parades de bus:
+
+## A - Prefiltratge sobre característiuqes individuals de les parades
+
+Eliminar parades amb una sola línia, i parades que tinguin només línies secundàries com bus barri. Això redueix el num de parades de 2235 a 739
+
+## Capa 2 de filtratge - relacions amb altres parades (adaptació de la llògica del paper)
+
+Quedar-nos només amb parades que tinguin un enllaç amb tram/metro/fgc | tingui enllaç amb parade de bus de 4+ línies | la parada mateixa tingui 4+ línies | no tingui altres parades en un radi de 250 m. 
+Amb aquest mètode passem de 739 a 105 parades de bus
+total parades : 105(bus) + 110(metro + fgc + tram) = 215
+
+jugant amb el radi podem obtenir més/menys parades, però revisré aquests criteris per veure si hi ha alguna cosa més robusta
+
+output esperat: trobar el 'colze' per decidir el millor numero de parades candidates, i també el límit al que un solver exacte pot arribar. Aquest límit haruia de ser consistent per tots els numeros de parades a la solució. Si fent servir X parades candidates el solver troben una solució abans del temps limit per n = 2 , però no per n= 3 X no és un bon múmero de parades, ja que faria que les dos solucions no fossin comparables. El nombre de parades candidates serà utilitzat en els següents experiments.
+
+
+- 2. Com es comparen les solucions trobades pel model amb les parades aplicades a les línies reals? Quies són les diferències en les solucions de línies que tenen la mateixa city gate, però diferents perfils?
+
+experiment 1: Solucionar el problema per 3-4 línies per city gate, avaluar la funció objectiu per les parades reals i comparar
+experiment 2: comparar les rutes trobades per diferents línies que comparteixen city gate. Comparar funcions objectiu no té gaure sentit ja que origens diferents implica costos d'operadora diferents i frequencies diferents implica diferents demandes i per tant diferents costos d'usuari
+
+- 3. Quines heur¡ísiques aconsegueixen replicar millor els resultats dels solvers exactes?
+
+experiments: provar diferents heuristiques per veure com s'aporiximen a la solució real
+output esperat: una llista de millor heurístiques.
+
+- 4. Com varia l'objectiu si afegim més parades candidates.
+
+experiments: escollir les millores heuristiques trobades en l'apartat anterior i mirar com es comporta la funció objectiu amb un número de parades que els solvers exactes no poden resoldre
+
+- 5. (Secudari/opcional) Com varien les solucions si cambeiem els pesos dels costos de la operadora i usuari peruqe sigui diferents a 0.5?
+
+experiments: per una línia/subset de poques línies provar de solucionar el problema amb diferents sets de pesos (max 2, 3 sets) i comparar entre ells tant els seus valors com les rutes resultatnts
+
+output esperat : un pes del cost operadora més gran hauria de constfruïr rutes més curtes un cost de usuari més gran hauria de cosntruïr rutes més llargues/específiques
+
+
+
