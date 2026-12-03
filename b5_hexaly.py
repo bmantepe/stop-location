@@ -284,13 +284,13 @@ def main() -> None:
     print(f"Hexaly {hx.HxVersion.version}, licence: {lic}", flush=True)
     prm = params_from_args(args)
     print(f"Loading data for line {args.line}...", flush=True)
-    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed)
+    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed, radius=args.radius)
     n_candidates = len(inst.stops)
     print(f"{len(inst.stops)} candidate stops, {len(inst.arcs)} arcs, {len(inst.pois)} POIs", flush=True)
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    tag = f"_S{args.sample_stops}_seed{args.seed}" if args.sample_stops else ""
+    tag = f"_R{args.radius:g}" + (f"_S{args.sample_stops}_seed{args.seed}" if args.sample_stops else "")
     summary = []
     for n in args.n_stops:
         bf = None

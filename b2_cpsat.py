@@ -324,7 +324,7 @@ def main() -> None:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    tag = f"_S{args.sample_stops}_seed{args.seed}" if args.sample_stops else ""
+    tag = f"_R{args.radius:g}" + (f"_S{args.sample_stops}_seed{args.seed}" if args.sample_stops else "")
     name = "CPSAT-LNS" if args.lns_only else "CPSAT"
     summary = []
     for n in args.n_stops:
@@ -334,7 +334,6 @@ def main() -> None:
                     "time_limit_s": args.time_limit, "radius": args.radius})
         res["line"] = inst.line
         res["n_candidates"] = n_candidates
-        res['radius'] = args.radius
         (out_dir / f"{inst.line}_{name}_N{n}_{args.stops_mode}{tag}_cp{args.cp_seed}.json").write_text(
             json.dumps({"params": vars(prm), **res}, indent=2, ensure_ascii=False))
         summary.append(res)
@@ -347,7 +346,7 @@ def main() -> None:
         else:
             print(f"  {res['status']} after {res['solve_time_s']:.1f}s")
 
-    cols = ["line", "solver", "sample_stops", "seed", "radius", "n_cands", "cp_seed", "n_stops", "status", "objective", "best_bound", "gap",
+    cols = ["line", "solver", "sample_stops", "seed", "radius", "n_candidates", "cp_seed", "n_stops", "status", "objective", "best_bound", "gap",
             "operator_cost", "user_cost", "buses", "city_time_min", "length_km", "avg_user_time_min",
             "time_to_first_s", "time_to_best_s", "solve_time_s", "time_limit_s", "route"]
     df = pd.DataFrame([{c: r.get(c) for c in cols} for r in summary])

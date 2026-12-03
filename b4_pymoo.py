@@ -464,7 +464,7 @@ def main() -> None:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    tag = f"_S{args.sample_stops}_seed{args.seed}" if args.sample_stops else ""
+    tag = f"_R{args.radius:g}" + (f"_S{args.sample_stops}_seed{args.seed}" if args.sample_stops else "")
     summary = []
     for n in args.n_stops:
         for algo in args.algorithms:

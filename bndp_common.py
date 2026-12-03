@@ -28,6 +28,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent
@@ -135,127 +136,97 @@ def append_summary(df: pd.DataFrame, path: Path) -> None:
             return
     df.to_csv(path, index=False, mode="a", header=not path.exists())
 
-def filter_stops(radius):
-    all_exchanges = pd.read_csv("Edges/Exchanges_with_Wait_Times.csv")
-    all_exchanges = all_exchanges[
-    all_exchanges["origen"].str.startswith("SB", na=False)
-    & all_exchanges["dest"].notna()].copy()
+BUS_CANDIDATES = ROOT / "Nodes/N-Bus-Sol.csv"
+OTHER_CANDIDATES = [ROOT / "Nodes/N-FGC-Sol.csv", ROOT / "Nodes/N-Metro-Sol.csv", ROOT / "Nodes/N-Tram-Sol.csv"]
+EXCHANGES = ROOT / "Edges/Exchanges.csv"   # full file: one row per walking transfer from every bus candidate
+METRIC_CRS = "EPSG:25831"
+RAIL_MODES = {"IU + Bus - Metro": "Metro", "IU + Bus - Tram": "Tram", "IU + Bus - FGC": "FGC"}
 
-    all_exchanges["geometry"] = all_exchanges["geometry"].apply(wkt.loads)
-    all_exchanges = gpd.GeoDataFrame(
-    all_exchanges, geometry="geometry", crs="EPSG:4326").to_crs("EPSG:25831")
-    all_exchanges["length_m"] = all_exchanges.geometry.length
 
-    self_exchanges = all_exchanges[
-    all_exchanges["type"].eq("Exchange - Self")
-    ].copy()
+def filter_stops(radius: float | None = 400, min_bus_lines: int = 4, hub_spacing_factor: float = 1,
+                 verbose: bool = True) -> list[str]:
+    """Reduce the interurban bus candidates (SB-*) as in 12-1-Stop-Reduction-Claude.ipynb.
 
-    exchanges = all_exchanges[
-        all_exchanges["type"].ne("Exchange - Self")
-    ].copy()
+    Score of a stop = number of distinct lines (bus, metro, tram, FGC) reachable at the stop or by
+    a walking transfer. Stops are considered from highest to lowest score (ties: most isolated first).
+      1. Hubs (rail transfer, or >= min_bus_lines lines at the stop or at one neighbouring stop) are
+         kept unless a kept stop lies within hub_spacing_factor * radius.
+      2. Any other stop is kept if no kept stop lies within radius, so isolated stops are kept and
+         every removed stop has a kept stop within `radius` metres.
+    Metro / FGC / Tram candidates are not filtered. radius None or <= 0 keeps every bus candidate.
+    Returns the kept bus candidate ids.
+    """
+    bus = pd.read_csv(BUS_CANDIDATES, usecols=["id", "geometry"]).dropna().drop_duplicates("id")
+    ids = bus["id"].astype(str).tolist()
+    if radius is None or radius <= 0:
+        return ids
 
-    rail_modes = {
-    "IU + Bus - Metro",
-    "IU + Bus - Tram",
-    "IU + Bus - FGC",
-    }
+    pts = gpd.GeoSeries(bus["geometry"].map(wkt.loads).values, crs="EPSG:4326").to_crs(METRIC_CRS)
+    xy = np.c_[pts.x.to_numpy(), pts.y.to_numpy()]
+    dist = np.sqrt(((xy[:, None, :] - xy[None, :, :]) ** 2).sum(-1))  # metres, n x n
+    np.fill_diagonal(dist, np.inf)
 
-    rail_origins = set(
-        exchanges.loc[exchanges["mode"].isin(rail_modes), "origen"]
+    ex = pd.read_csv(EXCHANGES, usecols=["origen", "dest", "mode", "lines", "type"])
+    ex = ex[ex["origen"].isin(set(ids)) & ex["dest"].notna()].copy()
+    ex["line"] = ex["lines"].str.rsplit(" - ", n=1).str[-1]
+    at_stop = ex[ex["type"].eq("Exchange - Self")]
+    walk = ex[ex["type"].eq("Exchange")]
+    bus_walk = walk[walk["mode"].eq("IU + Bus - Bus")]
+    rail_walk = walk[walk["mode"].isin(RAIL_MODES)]
+
+    reach = pd.concat([
+        at_stop[["origen", "line"]],
+        bus_walk[["origen", "line"]],
+        rail_walk.assign(line=rail_walk["mode"].map(RAIL_MODES) + ":" + rail_walk["line"])[["origen", "line"]],
+    ])
+    score = reach.groupby("origen")["line"].nunique().reindex(ids, fill_value=0)
+    lines_at_stop = at_stop.groupby("origen")["line"].nunique().reindex(ids, fill_value=0)
+    lines_neighbour = (  # most lines at one neighbouring stop (stop id = last part of B-<line>-<stop_id>)
+        bus_walk.assign(dest_stop=bus_walk["dest"].str.rsplit("-", n=1).str[-1])
+        .groupby(["origen", "dest_stop"])["line"].nunique().groupby(level=0).max()
+        .reindex(ids, fill_value=0)
     )
+    is_hub = (
+        pd.Series(ids, index=ids).isin(set(rail_walk["origen"]))
+        | (lines_at_stop >= min_bus_lines) | (lines_neighbour >= min_bus_lines)
+    ).to_numpy()
 
-    bus_exchanges = exchanges[
-    exchanges["mode"].eq("IU + Bus - Bus")
-    ].copy()
-    bus_exchanges["local_bus_line"] = (
-        bus_exchanges["lines"].str.rsplit(" - ", n=1).str[-1]
-    )
+    nn = dist.min(axis=1)
+    order = sorted(range(len(ids)), key=lambda i: (-score.iloc[i], -nn[i], i))  # ties: file order, as in the notebook
+    kept = np.zeros(len(ids), dtype=bool)
 
-    bus_lines_per_destination = (
-    bus_exchanges
-    .groupby(["origen", "dest"])["local_bus_line"]
-    .nunique()
-    )
+    def free(i: int, r: float) -> bool:  # no kept stop within r metres
+        return r <= 0 or not (kept & (dist[i] <= r)).any()
 
+    for i in order:                                   # 1. hubs
+        if is_hub[i] and free(i, hub_spacing_factor * radius):
+            kept[i] = True
+    for i in order:                                   # 2. geographic coverage
+        if not kept[i] and free(i, radius):
+            kept[i] = True
 
-    bus_interchange_origins = set(
-        bus_lines_per_destination[
-            bus_lines_per_destination >= 4
-        ].index.get_level_values("origen"))
-
-
-    origin_bus_exchanges = self_exchanges[
-    self_exchanges["mode"].eq("Bus - Bus")
-    ].copy()
-    origin_bus_exchanges["local_bus_line"] = (
-        origin_bus_exchanges["lines"].str.rsplit(" - ", n=1).str[-1]
-    )
-    origin_bus_line_counts = (
-        origin_bus_exchanges.groupby("origen")["local_bus_line"].nunique()
-    )
-
-    stop_nodes = pd.read_csv("Nodes/N-Bus-Sol.csv").dropna(
-    subset=["id", "geometry"]
-    ).copy()
-    stop_nodes["geometry"] = stop_nodes["geometry"].map(wkt.loads)
-    stop_nodes = gpd.GeoDataFrame(
-        stop_nodes, geometry="geometry", crs="EPSG:4326"
-    ).to_crs("EPSG:25831").set_index("id")
-
-    all_origins = set(stop_nodes.index)
-    rail_origins &= all_origins
-    bus_interchange_origins &= all_origins
-
-    keep_stops_set = set(rail_origins)
-
-    ranked_candidates = sorted(
-    all_origins - keep_stops_set,
-    key=lambda stop_id: (
-        stop_id in bus_interchange_origins,
-        int(origin_bus_line_counts.get(stop_id, 0)),
-        str(stop_id),
-    ),
-    reverse=True)
-
-    for stop_id in ranked_candidates:
-        if not keep_stops_set:
-            keep_stops_set.add(stop_id)
-            continue
-
-        distance_to_kept = stop_nodes.loc[
-            sorted(keep_stops_set), "geometry"
-        ].distance(stop_nodes.at[stop_id, "geometry"]).min()
-
-        if distance_to_kept > radius:
-            keep_stops_set.add(stop_id)
-
-
-    keep_stops = sorted(keep_stops_set)
-    remove_stops = sorted(all_origins - keep_stops_set)
-    print("Total stops:", len(all_origins))
-    print("Kept stops:", len(keep_stops))
-    print("Removed stops:", len(remove_stops))
-
-    return keep_stops
-
-
-
-
-
-
-
+    keep = sorted(i for i, k in zip(ids, kept) if k)
+    if verbose:
+        print(f"filter_stops(radius={radius}, min_bus_lines={min_bus_lines}, hub_spacing_factor={hub_spacing_factor}):"
+              f" kept {len(keep)} of {len(ids)} bus candidates")
+    return keep
 
 
 def load_instance(
-    line: str = DEFAULT_LINE, sample_stops: int | None = None, seed: int = 0, radius = 400
+    line: str = DEFAULT_LINE, sample_stops: int | None = None, seed: int = 0, radius: float | None = 400,
+    min_bus_lines: int = 4, hub_spacing_factor: float = 1,
 ) -> Instance:
-    """Load the instance of a line, or a random subset of `sample_stops` candidate stops (for testing)."""
+    """Load the instance of a line, or a random subset of `sample_stops` candidate stops (for testing).
 
-    keep_stops = filter_stops(radius)
+    Bus candidates are reduced with filter_stops(radius, min_bus_lines, hub_spacing_factor);
+    Metro / FGC / Tram candidates, the city gate and the POIs are never filtered out.
+    """
+    bus_all = pd.read_csv(BUS_CANDIDATES, dtype={"id": str})
+    removed = set(bus_all["id"]) - set(filter_stops(radius, min_bus_lines, hub_spacing_factor))
 
     cm = pd.read_csv(COST_MATRIX, dtype={"origen": str, "dest": str}).drop_duplicates()
-    cm = cm[cm["origen"].isin(keep_stops) & cm["dest"].isin(keep_stops)]
-    
+    cm = cm[~cm["origen"].isin(removed) & ~cm["dest"].isin(removed)]
+
     dups = cm.duplicated(["origen", "dest"]).sum()
     if dups:
         raise ValueError(f"{dups} (origen, dest) pairs with conflicting values in the cost matrix")
@@ -276,13 +247,8 @@ def load_instance(
     if gate not in set(arc_rows["origen"]):
         raise ValueError(f"city gate '{gate}' of line {line_name} has no arcs in {COST_MATRIX.name}")
 
-    #cand = pd.read_csv(STOPS_FILE, dtype={"id": str})
-    bus_sol = pd.read_csv('Nodes/N-Bus-Sol.csv')
-    fgc_sol = pd.read_csv('Nodes/N-FGC-Sol.csv')
-    metro_sol = pd.read_csv('Nodes/N-Metro-Sol.csv')
-    tram_sol = pd.read_csv('Nodes/N-Tram-Sol.csv')
-    cand = pd.concat([bus_sol, fgc_sol, metro_sol, tram_sol], ignore_index=True)
-    cand = cand[cand["id"].isin(keep_stops)]
+    cand = pd.concat([bus_all] + [pd.read_csv(f, dtype={"id": str}) for f in OTHER_CANDIDATES], ignore_index=True)
+    cand = cand[~cand["id"].isin(removed)]
     names = dict(zip(cand["id"], cand["name"]))
     names[gate] = gate
     poi_df = pd.read_csv(POI_FILE, dtype={"id": str})

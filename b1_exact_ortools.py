@@ -284,7 +284,7 @@ def main() -> None:
     ap.add_argument("--n-stops", type=int, nargs="+", default=[2], help="number of stops (one solve per value)")
     ap.add_argument("--stops-mode", choices=["eq", "max"], default="eq", help="exactly N stops or at most N")
     ap.add_argument("--solver", nargs="+", default=["HIGHS"], help="HIGHS (fastest here), SCIP, CBC, ...")
-    ap.add_argument("--time-limit", type=float, default=3600*12, help="seconds per solve")
+    ap.add_argument("--time-limit", type=float, default=3600*24, help="seconds per solve")
     ap.add_argument("--gap", type=float, default=0, help="relative MIP gap")
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--verbose", action="store_true", help="show solver log")
@@ -307,7 +307,7 @@ def main() -> None:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     summary = []
-    tag = f"_S{args.sample_stops}_seed{args.seed}" if args.sample_stops else ""
+    tag = f"_R{args.radius:g}" + (f"_S{args.sample_stops}_seed{args.seed}" if args.sample_stops else "")
     for solver_name in args.solver:
         for n in args.n_stops:
             res = build_and_solve(
@@ -332,7 +332,7 @@ def main() -> None:
             else:
                 print(f"  {res['status']} after {res['solve_time_s']:.1f}s")
 
-    cols = ["line", "solver", "sample_stops", "seed", "radius", "n_stops", "status", "objective", "best_bound", "gap", "operator_cost", "user_cost",
+    cols = ["line", "solver", "sample_stops", "seed", "radius", "n_candidates", "n_stops", "status", "objective", "best_bound", "gap", "operator_cost", "user_cost",
             "buses", "city_time_min", "length_km", "avg_user_time_min", "solve_time_s", "route"]
     import pandas as pd
 

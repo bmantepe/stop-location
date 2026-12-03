@@ -408,19 +408,19 @@ def main() -> None:
     ap.add_argument("--out-dir", default=str(ROOT / "results/timefold"))
     ap.add_argument("--sample-stops", type=int, default=None, help="random subset of candidate stops (testing)")
     ap.add_argument("--seed", type=int, default=0, help="seed of the random stop subset")
-    ap.add_argument('--radius', type=float, default=None, help="filter candidate stops by distance from the gate (km)")
+    ap.add_argument("--radius", type=float, default=400, help="redundancy radius for stop filtering (m)")
     add_line_args(ap)
     args = ap.parse_args()
 
     prm = params_from_args(args)
     print(f"Loading data for line {args.line}...", flush=True)
-    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed,radius=args.radius)
+    inst = load_instance(args.line, sample_stops=args.sample_stops, seed=args.seed, radius=args.radius)
     n_candidates = len(inst.stops)
     print(f"{len(inst.stops)} candidate stops, {len(inst.arcs)} arcs, {len(inst.pois)} POIs", flush=True)
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    tag = f"_S{args.sample_stops}_seed{args.seed}" if args.sample_stops else ""
+    tag = f"_R{args.radius:g}" + (f"_S{args.sample_stops}_seed{args.seed}" if args.sample_stops else "")
     summary = []
     for n in args.n_stops:
         for algo in args.algorithms:
@@ -443,7 +443,7 @@ def main() -> None:
                 else:
                     print(f"  {res['status']} ({res['timefold_score']}) after {res['solve_time_s']:.1f}s")
 
-    cols = ["line", "solver", "sample_stops", "seed", "random_seed", "n_stops", "status", "objective", "operator_cost",
+    cols = ["line", "solver", "sample_stops", "seed", "random_seed", "radius", "n_candidates", "n_stops", "status", "objective", "operator_cost",
             "user_cost", "buses", "city_time_min", "length_km", "avg_user_time_min", "time_to_first_s",
             "time_to_best_s", "solve_time_s", "overhead_s", "time_limit_s", "route"]
     df = pd.DataFrame([{c: r.get(c) for c in cols} for r in summary])
